@@ -62,6 +62,20 @@ workflows:
           /usr/libexec/PlistBuddy -c "Add :SKAdNetworkItems:0 dict" $P
           /usr/libexec/PlistBuddy -c "Add :SKAdNetworkItems:0:SKAdNetworkIdentifier string cstr6suwn9.skadnetwork" $P
           /usr/libexec/PlistBuddy -c "Print :GADApplicationIdentifier" $P
+      - name: 起動の仕組み（シーン）の設定を入れる（iOS 27は無いと起動直後に落ちる）
+        script: |
+          # iOS 27 では、UIScene の設定が Info.plist に無いアプリは、開いた直後に強制終了される。
+          # 画面（Main.storyboard）をそのままシーンの画面として使う最小の設定を入れる。
+          P=ios/App/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Delete :UIApplicationSceneManifest" $P 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest dict" $P
+          /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes bool false" $P
+          /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest:UISceneConfigurations dict" $P
+          /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest:UISceneConfigurations:UIWindowSceneSessionRoleApplication array" $P
+          /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest:UISceneConfigurations:UIWindowSceneSessionRoleApplication:0 dict" $P
+          /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest:UISceneConfigurations:UIWindowSceneSessionRoleApplication:0:UISceneConfigurationName string Default Configuration" $P
+          /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest:UISceneConfigurations:UIWindowSceneSessionRoleApplication:0:UISceneStoryboardFile string Main" $P
+          /usr/libexec/PlistBuddy -c "Print :UIApplicationSceneManifest" $P
       - name: アプリの言語を日本語にする（App Storeの「言語」表示用）
         script: |
           P=ios/App/App/Info.plist
