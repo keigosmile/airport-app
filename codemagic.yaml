@@ -139,13 +139,19 @@ workflows:
           xcode-project build-ipa --workspace "$XCODE_WORKSPACE" --scheme "$XCODE_SCHEME" 2>&1 | tee /tmp/build.log
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
+            # 画面に出る文章には error が出てこないので、xcodebuild の完全なログのほうから取り出す
             echo ""
-            echo "===== 組み立てに失敗しました。error の行だけ取り出します ====="
-            grep -n -i "error:" /tmp/build.log | head -40 || true
+            echo "===== 組み立てに失敗しました。xcodebuild のログ ====="
+            ls -la /tmp/xcodebuild_logs/ 2>/dev/null || echo "ログの置き場所がありません"
+            LOGS=$(ls /tmp/xcodebuild_logs/*.log 2>/dev/null)
+            echo "===== error の行 ====="
+            grep -n -i "error:" $LOGS /tmp/build.log 2>/dev/null | head -60 || true
             echo "===== 署名・権限（entitlement）に関する行 ====="
-            grep -n -i "provisioning profile\|entitlement\|code signing" /tmp/build.log | grep -v -i "warning:" | head -20 || true
-            echo "===== Swiftのコンパイルに関する行 ====="
-            grep -n "\.swift:[0-9]*:[0-9]*: error" /tmp/build.log | head -20 || true
+            grep -n -i "provisioning profile\|entitlement\|requires a provisioning" $LOGS 2>/dev/null | grep -v -i "warning:" | head -30 || true
+            echo "===== Swiftのコンパイルのエラー ====="
+            grep -n "\.swift:[0-9]*:[0-9]*" $LOGS 2>/dev/null | head -30 || true
+            echo "===== ログの最後の60行 ====="
+            tail -n 60 $LOGS 2>/dev/null || true
             exit "$STATUS"
           fi
       - name: iCloud（キーバリュー保存）の権限がアプリに入っているか確認（入っていなければ送信しない）
