@@ -43,6 +43,10 @@ workflows:
           if [ -f ios/App/Podfile ]; then
             sed -i '' "s/platform :ios, '[0-9.]*'/platform :ios, '15.0'/" ios/App/Podfile
             cd ios/App && pod install
+            # 部品（Pods）側の対応iOSも15.0に上げる。最新のXcode（27以降）は14.0を受け付けず、組み立てが止まるため
+            sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 15.0;/g' Pods/Pods.xcodeproj/project.pbxproj
+            grep -c "IPHONEOS_DEPLOYMENT_TARGET = 15.0;" Pods/Pods.xcodeproj/project.pbxproj || true
+            grep -n "IPHONEOS_DEPLOYMENT_TARGET = 14" Pods/Pods.xcodeproj/project.pbxproj || echo "OK: 14.0 は残っていません"
           fi
       - name: 輸出規制の質問をスキップ（暗号化なし）
         script: /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" ios/App/App/Info.plist
