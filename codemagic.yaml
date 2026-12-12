@@ -133,8 +133,21 @@ workflows:
           sed -i '' 's/MARKETING_VERSION = [0-9.]*;/MARKETING_VERSION = 1.0.2;/g' App.xcodeproj/project.pbxproj
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.0.2" App/Info.plist
           grep -n "MARKETING_VERSION" App.xcodeproj/project.pbxproj || true
-      - name: アプリを組み立てる
-        script: xcode-project build-ipa --workspace "$XCODE_WORKSPACE" --scheme "$XCODE_SCHEME"
+      - name: アプリを組み立てる（失敗したら error の行だけ取り出して表示する）
+        script: |
+          set +e
+          xcode-project build-ipa --workspace "$XCODE_WORKSPACE" --scheme "$XCODE_SCHEME" 2>&1 | tee /tmp/build.log
+          STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -ne 0 ]; then
+            echo ""
+            echo "===== 組み立てに失敗しました。error の行だけ取り出します ====="
+            grep -n -i "error:" /tmp/build.log | head -40 || true
+            echo "===== 署名・権限（entitlement）に関する行 ====="
+            grep -n -i "provisioning profile\|entitlement\|code signing" /tmp/build.log | grep -v -i "warning:" | head -20 || true
+            echo "===== Swiftのコンパイルに関する行 ====="
+            grep -n "\.swift:[0-9]*:[0-9]*: error" /tmp/build.log | head -20 || true
+            exit "$STATUS"
+          fi
       - name: iCloud（キーバリュー保存）の権限がアプリに入っているか確認（入っていなければ送信しない）
         script: |
           IPA=$(ls build/ios/ipa/*.ipa | head -1)
@@ -158,6 +171,7 @@ workflows:
           fi
     artifacts:
       - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
     publishing:
       email:                            # ビルドの成功・失敗をメールで知らせる
         recipients:
