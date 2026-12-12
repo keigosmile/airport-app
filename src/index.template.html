@@ -316,8 +316,6 @@ html.has-ad .sheet { padding-bottom: calc(20px + var(--adh, 0px) + env(safe-area
     <div class="panel">
       <h3>書き出し（バックアップ）</h3>
       <p>記録をすべて1つのデータにします。ファイルに保存するか、コピーしてメモアプリなどに残しておけば、いつでも元に戻せます。</p>
-      <p id="cloudNote" hidden><span class="ph">iCloudにサインインしていれば、</span><span class="ph">記録は自動でiCloudにも保存されます。</span></p>
-      <p id="cloudDiag" hidden></p>
       <textarea id="exportText" readonly aria-label="書き出したデータ"></textarea>
       <div class="btns"><button type="button" class="btn" id="saveExport" hidden>ファイルに保存</button><button type="button" class="btn" id="copyExport">コピーする</button></div>
       <div class="msg" id="exportMsg"></div>
@@ -335,7 +333,7 @@ html.has-ad .sheet { padding-bottom: calc(20px + var(--adh, 0px) + env(safe-area
     </div>
     <div class="panel">
       <h3>記録をすべて消す</h3>
-      <p>記録を消します。iCloudで同期している場合は、同じApple IDの他の端末の記録も消えます。先に書き出しておくことをおすすめします。</p>
+      <p>この端末の記録を消します。先に書き出しておくことをおすすめします。</p>
       <div class="btns"><button type="button" class="btn ghost" id="resetAsk">すべて消す</button><button type="button" class="btn danger" id="resetDo" hidden>本当に消す</button></div>
       <div class="msg" id="resetMsg"></div>
     </div>
@@ -400,7 +398,6 @@ html.has-ad .sheet { padding-bottom: calc(20px + var(--adh, 0px) + env(safe-area
 <script>
 __ICONS__
 var KS_KEY = "kuukou-seiha.v1";
-var KS_DEV = "kuukou-seiha.devid";
 function ksNative() { return (window.Capacitor && window.Capacitor.Plugins) || {}; }
 function ksIsApp() { try { return !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()); } catch (e) { return false; } }
 // アプリの中では、iOSが消すことのあるブラウザ領域ではなく、iPhone本体の保存領域（iCloudバックアップ対象）を正とする
@@ -412,11 +409,7 @@ function ksBoot(start) {
   try {
     P.get({ key: KS_KEY }).then(function (r) {
       try { if (r && r.value) localStorage.setItem(KS_KEY, r.value); } catch (e) {}
-      // iCloud同期で「この端末」を見分ける番号も、本体の保存領域から戻す
-      return P.get({ key: KS_DEV }).then(function (d) {
-        try { if (d && d.value) localStorage.setItem(KS_DEV, d.value); } catch (e) {}
-        go();
-      }, go);
+      go();
     }, go);
   } catch (e) { go(); }
   setTimeout(go, 1500);
@@ -473,115 +466,9 @@ ksBoot(function () {
   }
   var state = store.load() || { version: 1, visits: [] };
   if (!Array.isArray(state.visits)) state = { version: 1, visits: [] };
-  // deleted：消した記録の目印（id→消した時刻）。iCloudで複数の端末を合わせるときに、消した記録が復活しないようにする
-  if (!state.deleted || typeof state.deleted !== "object") state.deleted = {};
   var ui = { filter: "all", basis: "all", tab: "map", sheetId: null, sheetLv: 3, pendingDelete: null, pref: null, fromPref: null };
 
-  function persist() { store.save(state); cloudWrite(); }
-
-  // ---- iCloud同期（端末ごとのキーに置いて、全部を合わせる） ----
-  // 端末ごとに別のキーに書くので、別の端末の記録を上書きして消すことがない。
-  // 入れ直した端末は、新しい番号で書き始め、前の番号のキーも読んで元に戻す。
-  var DEV_PREFIX = "kuukou-seiha.dev.";
-  var DEV_ID = (function () {
-    var id = ""; try { id = localStorage.getItem(KS_DEV) || ""; } catch (e) {}
-    if (!id) {
-      id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-      try { localStorage.setItem(KS_DEV, id); } catch (e) {}
-      try { var P = ksNative().Preferences; if (P) P.set({ key: KS_DEV, value: id }); } catch (e) {}
-    }
-    return id;
-  })();
-  var DEV_KEY = DEV_PREFIX + DEV_ID;
-  function stateSig(st) {
-    var del = st.deleted || {};
-    return (st.visits || []).map(function (v) { return v.id; }).sort().join(",") + "|" + Object.keys(del).sort().join(",");
-  }
-  function mergeStates(a, b) {
-    var tomb = {};
-    [a, b].forEach(function (st) {
-      var d = (st && st.deleted) || {};
-      Object.keys(d).forEach(function (id) { tomb[id] = Math.max(tomb[id] || 0, Number(d[id]) || 0); });
-    });
-    var seen = {}, visits = [];
-    [a, b].forEach(function (st) {
-      ((st && st.visits) || []).forEach(function (v) {
-        if (!v || !v.id || seen[v.id] || tomb[v.id] || !BY_ID[v.airportId] || [1, 2, 3].indexOf(v.level) < 0) return;
-        seen[v.id] = true; visits.push(v);
-      });
-    });
-    visits.sort(function (x, y) { return (x.createdAt || "").localeCompare(y.createdAt || ""); });
-    var ids = Object.keys(tomb);
-    if (ids.length > 2000) {
-      ids.sort(function (x, y) { return tomb[y] - tomb[x]; });
-      var keep = {}; ids.slice(0, 2000).forEach(function (id) { keep[id] = tomb[id]; }); tomb = keep;
-    }
-    return { version: 1, visits: visits, deleted: tomb };
-  }
-  // 同期の状態を、データ画面に小さく出す（うまく動かないときに原因が分かるように）
-  var diagInfo = { others: 0, saved: "", at: "", err: "" };
-  function showDiag() {
-    var d = document.getElementById("cloudDiag"); if (!d) return;
-    d.hidden = false;
-    var t = diagInfo.err ? "iCloud：" + diagInfo.err
-      : "iCloud：接続OK／他の端末のデータ " + diagInfo.others + "件／この端末の保存 " + (diagInfo.saved || "まだ") + "／確認 " + diagInfo.at;
-    d.textContent = t;
-  }
-  function hhmm() { var n = new Date(); return ("0" + n.getHours()).slice(-2) + ":" + ("0" + n.getMinutes()).slice(-2); }
-  function cloudWrite() {
-    var K = ksNative().KVS; if (!K) return;
-    try {
-      if (!state.visits.length && !Object.keys(state.deleted).length) return;
-      K.set({ key: DEV_KEY, value: JSON.stringify({ version: 1, updatedAt: Date.now(), visits: state.visits, deleted: state.deleted }) }).then(function (r) {
-        if (r && r.available === false) diagInfo.err = "サインインしていないか、このアプリのiCloudがオフです（設定→Apple ID→iCloud）";
-        else if (r && r.ok === false) diagInfo.err = "保存を受け付けられませんでした";
-        else { diagInfo.err = ""; diagInfo.saved = hhmm(); }
-        showDiag();
-      }, function (e) { diagInfo.err = "保存に失敗しました（" + ((e && e.message) || e) + "）"; showDiag(); });
-    } catch (e) { diagInfo.err = "保存に失敗しました"; showDiag(); }
-  }
-  var syncing = false, syncAgain = false;
-  function cloudSync() {
-    var K = ksNative().KVS; if (!K) return;
-    if (syncing) { syncAgain = true; return; }
-    syncing = true;
-    var finish = function () { syncing = false; if (syncAgain) { syncAgain = false; cloudSync(); } };
-    try {
-      K.all().then(function (r) {
-        var items = (r && r.items) || {};
-        if (r && r.available === false) diagInfo.err = "サインインしていないか、このアプリのiCloudがオフです（設定→Apple ID→iCloud）"; else diagInfo.err = "";
-        var merged = state, others = [];
-        Object.keys(items).forEach(function (k) {
-          if (k.indexOf(DEV_PREFIX) !== 0 || k === DEV_KEY) return;
-          try { var o = JSON.parse(items[k]); merged = mergeStates(merged, o); others.push({ key: k, at: Number(o.updatedAt) || 0 }); } catch (e) {}
-        });
-        var changed = stateSig(merged) !== stateSig(state);
-        state = merged;
-        if (changed) { store.save(state); renderAll(); if (ui.sheetId) renderSheet(); }
-        var mine = null; try { mine = items[DEV_KEY] ? JSON.parse(items[DEV_KEY]) : null; } catch (e) {}
-        if (changed || !mine || stateSig(mine) !== stateSig(state)) cloudWrite();
-        diagInfo.others = others.length; diagInfo.at = hhmm(); showDiag();
-        // 端末のキーが増えすぎたら、いちばん古い他の端末のものを片づける（中身はすでに合わせてある）
-        if (others.length > 6) {
-          others.sort(function (x, y) { return x.at - y.at; });
-          others.slice(0, others.length - 6).forEach(function (o) { try { K.remove({ key: o.key }).catch(function () {}); } catch (e) {} });
-        }
-        finish();
-      }, function (e) { diagInfo.err = "読み込みに失敗しました（" + ((e && e.message) || e) + "）"; showDiag(); finish(); });
-    } catch (e) { finish(); }
-  }
-  function cloudStart() {
-    var K = ksNative().KVS;
-    var isNative = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
-    if (!K) {
-      if (isNative) { diagInfo.err = "iCloud同期の部品が見つかりません（アプリを最新にしてください）"; showDiag(); }
-      return;
-    }
-    var note = document.getElementById("cloudNote"); if (note) note.hidden = false;
-    try { K.addListener("change", cloudSync); } catch (e) {}
-    document.addEventListener("visibilitychange", function () { if (!document.hidden) cloudSync(); });
-    cloudSync();
-  }
+  function persist() { store.save(state); }
 
   // ---- 広告（下のバナー1つだけ。アプリ版のみ。表示できなければ何も出さない） ----
   var AD = { unit: "ca-app-pub-6069104660969962/5337387819", testing: false };   // true にするとテスト広告。公開版は false
@@ -960,7 +847,6 @@ ksBoot(function () {
     var id = b.dataset.del;
     if (ui.pendingDelete !== id) { ui.pendingDelete = id; renderSheet(); return; }
     state.visits = state.visits.filter(function (v) { return v.id !== id; });
-    state.deleted[id] = Date.now();
     ui.pendingDelete = null; persist(); renderSheet(); renderAll(); toast("記録を消しました");
   });
   el("sheetClose").addEventListener("click", function () { closeSheet(false); });
@@ -1011,24 +897,17 @@ ksBoot(function () {
     var obj; try { obj = JSON.parse(el("importText").value); } catch (e) { el("importMsg").textContent = "データの形式が正しくありません。書き出したデータをそのまま貼り付けてください。"; return; }
     var vs = validateImport(obj);
     if (!vs) { el("importMsg").textContent = "このアプリで書き出したデータではないようです。"; return; }
-    var tomb = {}; Object.keys(state.deleted).forEach(function (k) { tomb[k] = state.deleted[k]; });
-    var keepIds = {}; vs.forEach(function (v) { keepIds[v.id] = true; });
-    state.visits.forEach(function (v) { if (!keepIds[v.id]) tomb[v.id] = Date.now(); });
-    vs.forEach(function (v) { if (tomb[v.id]) v.id = uid(); });  // 以前に消した記録と同じ番号なら、新しい番号にして復活させる
-    state = { version: 1, visits: vs, deleted: tomb }; persist(); renderAll();
+    state = { version: 1, visits: vs }; persist(); renderAll();
     el("importMsg").textContent = vs.length + "件の記録を読み込みました。"; el("importText").value = "";
   });
   el("resetAsk").addEventListener("click", function () { el("resetDo").hidden = false; el("resetMsg").textContent = "もう一度押すと、すべての記録が消えます。"; });
   el("resetDo").addEventListener("click", function () {
-    var tomb = {}; Object.keys(state.deleted).forEach(function (k) { tomb[k] = state.deleted[k]; });
-    state.visits.forEach(function (v) { tomb[v.id] = Date.now(); });
-    state = { version: 1, visits: [], deleted: tomb }; persist(); renderAll();
+    state = { version: 1, visits: [] }; persist(); renderAll();
     el("resetDo").hidden = true; el("resetMsg").textContent = "すべての記録を消しました。";
   });
 
   buildMap();
   renderAll();
   initAds();
-  cloudStart();
 });
 </script>
