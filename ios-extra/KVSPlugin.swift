@@ -36,7 +36,9 @@ public class KVSPlugin: CAPPlugin, CAPBridgedPlugin {
         for (key, value) in store.dictionaryRepresentation {
             if let s = value as? String { items[key] = s }
         }
-        call.resolve(["items": items])
+        // iCloudにサインインしていて、このアプリでiCloudが使える状態か（nil なら使えない）
+        let available = FileManager.default.ubiquityIdentityToken != nil
+        call.resolve(["items": items, "available": available])
     }
 
     @objc func set(_ call: CAPPluginCall) {
@@ -45,8 +47,8 @@ public class KVSPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         store.set(value, forKey: key)
-        store.synchronize()
-        call.resolve()
+        let ok = store.synchronize()
+        call.resolve(["ok": ok, "available": FileManager.default.ubiquityIdentityToken != nil])
     }
 
     @objc func remove(_ call: CAPPluginCall) {

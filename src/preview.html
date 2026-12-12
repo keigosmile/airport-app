@@ -317,6 +317,7 @@ html.has-ad .sheet { padding-bottom: calc(20px + var(--adh, 0px) + env(safe-area
       <h3>書き出し（バックアップ）</h3>
       <p>記録をすべて1つのデータにします。ファイルに保存するか、コピーしてメモアプリなどに残しておけば、いつでも元に戻せます。</p>
       <p id="cloudNote" hidden><span class="ph">iCloudにサインインしていれば、</span><span class="ph">記録は自動でiCloudにも保存されます。</span></p>
+      <p id="cloudDiag" hidden></p>
       <textarea id="exportText" readonly aria-label="書き出したデータ"></textarea>
       <div class="btns"><button type="button" class="btn" id="saveExport" hidden>ファイルに保存</button><button type="button" class="btn" id="copyExport">コピーする</button></div>
       <div class="msg" id="exportMsg"></div>
@@ -658,12 +659,27 @@ ksBoot(function () {
     }
     return { version: 1, visits: visits, deleted: tomb };
   }
+  // 同期の状態を、データ画面に小さく出す（うまく動かないときに原因が分かるように）
+  var diagInfo = { others: 0, saved: "", at: "", err: "" };
+  function showDiag() {
+    var d = document.getElementById("cloudDiag"); if (!d) return;
+    d.hidden = false;
+    var t = diagInfo.err ? "iCloud：" + diagInfo.err
+      : "iCloud：接続OK／他の端末のデータ " + diagInfo.others + "件／この端末の保存 " + (diagInfo.saved || "まだ") + "／確認 " + diagInfo.at;
+    d.textContent = t;
+  }
+  function hhmm() { var n = new Date(); return ("0" + n.getHours()).slice(-2) + ":" + ("0" + n.getMinutes()).slice(-2); }
   function cloudWrite() {
     var K = ksNative().KVS; if (!K) return;
     try {
       if (!state.visits.length && !Object.keys(state.deleted).length) return;
-      K.set({ key: DEV_KEY, value: JSON.stringify({ version: 1, updatedAt: Date.now(), visits: state.visits, deleted: state.deleted }) }).catch(function () {});
-    } catch (e) {}
+      K.set({ key: DEV_KEY, value: JSON.stringify({ version: 1, updatedAt: Date.now(), visits: state.visits, deleted: state.deleted }) }).then(function (r) {
+        if (r && r.available === false) diagInfo.err = "サインインしていないか、このアプリのiCloudがオフです（設定→Apple ID→iCloud）";
+        else if (r && r.ok === false) diagInfo.err = "保存を受け付けられませんでした";
+        else { diagInfo.err = ""; diagInfo.saved = hhmm(); }
+        showDiag();
+      }, function (e) { diagInfo.err = "保存に失敗しました（" + ((e && e.message) || e) + "）"; showDiag(); });
+    } catch (e) { diagInfo.err = "保存に失敗しました"; showDiag(); }
   }
   var syncing = false, syncAgain = false;
   function cloudSync() {
@@ -674,6 +690,7 @@ ksBoot(function () {
     try {
       K.all().then(function (r) {
         var items = (r && r.items) || {};
+        if (r && r.available === false) diagInfo.err = "サインインしていないか、このアプリのiCloudがオフです（設定→Apple ID→iCloud）"; else diagInfo.err = "";
         var merged = state, others = [];
         Object.keys(items).forEach(function (k) {
           if (k.indexOf(DEV_PREFIX) !== 0 || k === DEV_KEY) return;
@@ -684,17 +701,23 @@ ksBoot(function () {
         if (changed) { store.save(state); renderAll(); if (ui.sheetId) renderSheet(); }
         var mine = null; try { mine = items[DEV_KEY] ? JSON.parse(items[DEV_KEY]) : null; } catch (e) {}
         if (changed || !mine || stateSig(mine) !== stateSig(state)) cloudWrite();
+        diagInfo.others = others.length; diagInfo.at = hhmm(); showDiag();
         // 端末のキーが増えすぎたら、いちばん古い他の端末のものを片づける（中身はすでに合わせてある）
         if (others.length > 6) {
           others.sort(function (x, y) { return x.at - y.at; });
           others.slice(0, others.length - 6).forEach(function (o) { try { K.remove({ key: o.key }).catch(function () {}); } catch (e) {} });
         }
         finish();
-      }, finish);
+      }, function (e) { diagInfo.err = "読み込みに失敗しました（" + ((e && e.message) || e) + "）"; showDiag(); finish(); });
     } catch (e) { finish(); }
   }
   function cloudStart() {
-    var K = ksNative().KVS; if (!K) return;
+    var K = ksNative().KVS;
+    var isNative = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+    if (!K) {
+      if (isNative) { diagInfo.err = "iCloud同期の部品が見つかりません（アプリを最新にしてください）"; showDiag(); }
+      return;
+    }
     var note = document.getElementById("cloudNote"); if (note) note.hidden = false;
     try { K.addListener("change", cloudSync); } catch (e) {}
     document.addEventListener("visibilitychange", function () { if (!document.hidden) cloudSync(); });
