@@ -27,7 +27,9 @@ workflows:
         XCODE_WORKSPACE: ios/App/App.xcworkspace
         XCODE_SCHEME: App
       node: 22
-      xcode: latest
+      # 「latest」だと、Codemagic側で新しいXcodeに切り替わったときに、突然アプリが起動直後に落ちる版ができることがある（2026-12に発生）。
+      # 動作を確認できた27.2に固定する。変えるときは、必ずTestFlightで開けることを確かめてから。
+      xcode: 27.2
       cocoapods: default
     scripts:
       - name: 部品をインストール
@@ -43,6 +45,10 @@ workflows:
           if [ -f ios/App/Podfile ]; then
             sed -i '' "s/platform :ios, '[0-9.]*'/platform :ios, '15.0'/" ios/App/Podfile
             cd ios/App && pod install
+            # 部品（Pods）側の対応iOSも15.0に上げる。新しいXcode（27以降）は14.0を受け付けず、組み立てが止まるため
+            sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 15.0;/g' Pods/Pods.xcodeproj/project.pbxproj
+            grep -c "IPHONEOS_DEPLOYMENT_TARGET = 15.0;" Pods/Pods.xcodeproj/project.pbxproj || true
+            grep -n "IPHONEOS_DEPLOYMENT_TARGET = 14" Pods/Pods.xcodeproj/project.pbxproj || echo "OK: 14.0 は残っていません"
           fi
       - name: 輸出規制の質問をスキップ（暗号化なし）
         script: /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" ios/App/App/Info.plist
@@ -92,6 +98,29 @@ workflows:
             pr.save
             puts "ja.lproj added; regions=" + pr.root_object.known_regions.join(",")
           ' || { echo "ja.lproj の追加に失敗しました。このままだとApp Storeの言語が英語のままになるので、ビルドを止めます"; exit 1; }
+      - name: 課金（広告を消す）の部品を入れる
+        script: |
+          set -e
+          cp ios-extra/IAPPlugin.swift ios-extra/IAPBridgeViewController.swift ios/App/App/
+          # 標準の画面クラスを、自作プラグイン（IAPPlugin）を登録する画面クラスに差し替える
+          SB=ios/App/App/Base.lproj/Main.storyboard
+          grep -n "CAPBridgeViewController" $SB || true
+          perl -0pi -e 's/customClass="CAPBridgeViewController"\s+customModule="Capacitor"(\s+customModuleProvider="target")?/customClass="IAPBridgeViewController" customModule="App" customModuleProvider="target"/' $SB
+          grep -q 'customClass="IAPBridgeViewController"' $SB || { echo "Main.storyboard の差し替えに失敗しました。課金が動かないので、ビルドを止めます"; exit 1; }
+          gem list -i xcodeproj >/dev/null 2>&1 || gem install xcodeproj --no-document || gem install --user-install xcodeproj --no-document
+          ruby -e '
+            require "xcodeproj"
+            pr = Xcodeproj::Project.open("ios/App/App.xcodeproj")
+            t = pr.targets.find { |x| x.name == "App" }
+            g = pr.main_group["App"]
+            %w[IAPPlugin.swift IAPBridgeViewController.swift].each do |f|
+              ref = g.new_file(f)
+              t.source_build_phase.add_file_reference(ref)
+            end
+            t.build_configurations.each { |c| c.build_settings["SWIFT_VERSION"] = "5.0" }
+            pr.save
+            puts "課金の部品を追加しました"
+          ' || { echo "課金の部品の追加に失敗しました。ビルドを止めます"; exit 1; }
       - name: 署名の準備（Appleから証明書とプロファイルを取得・なければ自動で作る）
         script: |
           set -e
@@ -105,11 +134,30 @@ workflows:
       - name: アプリのバージョンを設定（リリースのたびにここの数字を上げる）
         script: |
           cd ios/App
-          sed -i '' 's/MARKETING_VERSION = [0-9.]*;/MARKETING_VERSION = 1.0.2;/g' App.xcodeproj/project.pbxproj
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.0.2" App/Info.plist
+          sed -i '' 's/MARKETING_VERSION = [0-9.]*;/MARKETING_VERSION = 1.1.0;/g' App.xcodeproj/project.pbxproj
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.1.0" App/Info.plist
           grep -n "MARKETING_VERSION" App.xcodeproj/project.pbxproj || true
-      - name: アプリを組み立てる
-        script: xcode-project build-ipa --workspace "$XCODE_WORKSPACE" --scheme "$XCODE_SCHEME"
+      - name: アプリを組み立てる（失敗したら error の行だけ取り出して表示する）
+        script: |
+          set +e
+          xcode-project build-ipa --workspace "$XCODE_WORKSPACE" --scheme "$XCODE_SCHEME" 2>&1 | tee /tmp/build.log
+          STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -ne 0 ]; then
+            # 画面に出る文章には error が出てこないので、xcodebuild の完全なログのほうから取り出す
+            echo ""
+            echo "===== 組み立てに失敗しました。xcodebuild のログ ====="
+            ls -la /tmp/xcodebuild_logs/ 2>/dev/null || echo "ログの置き場所がありません"
+            LOGS=$(ls /tmp/xcodebuild_logs/*.log 2>/dev/null)
+            echo "===== error の行 ====="
+            grep -n -i "error:" $LOGS /tmp/build.log 2>/dev/null | head -60 || true
+            echo "===== 署名・権限（entitlement）に関する行 ====="
+            grep -n -i "provisioning profile\|entitlement\|requires a provisioning" $LOGS 2>/dev/null | grep -v -i "warning:" | head -30 || true
+            echo "===== Swiftのコンパイルのエラー ====="
+            grep -n "\.swift:[0-9]*:[0-9]*" $LOGS 2>/dev/null | head -30 || true
+            echo "===== ログの最後の60行 ====="
+            tail -n 60 $LOGS 2>/dev/null || true
+            exit "$STATUS"
+          fi
       - name: 日本語の言語ファイルがアプリに入っているか確認（入っていなければ送信しない）
         script: |
           IPA=$(ls build/ios/ipa/*.ipa | head -1)
@@ -122,6 +170,7 @@ workflows:
           fi
     artifacts:
       - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
     publishing:
       email:                            # ビルドの成功・失敗をメールで知らせる
         recipients:

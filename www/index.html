@@ -320,6 +320,12 @@ html.has-ad .sheet { padding-bottom: calc(20px + var(--adh, 0px) + env(safe-area
   </section>
 
   <section id="viewData" hidden>
+    <div class="panel" id="adsPanel" hidden>
+      <h3>広告を消す</h3>
+      <p id="adsLead"><span class="ph">1回の購入で、</span><span class="ph">ずっと広告が出なくなります。</span><span class="ph">機種変更や入れ直しのあとは、</span><span class="ph">「購入を復元」で戻せます。</span></p>
+      <div class="btns"><button type="button" class="btn" id="buyAds">広告を消す</button><button type="button" class="btn ghost" id="restoreAds">購入を復元</button></div>
+      <div class="msg" id="adsMsg"></div>
+    </div>
     <div class="panel">
       <h3>書き出し（バックアップ）</h3>
       <p>記録をすべて1つのデータにします。ファイルに保存するか、コピーしてメモアプリなどに残しておけば、いつでも元に戻せます。</p>
@@ -546,6 +552,7 @@ function drawIcon(g, key, x, y, size, ink, acc) {
   g.restore();
 }
 var KS_KEY = "kuukou-seiha.v1";
+var KS_ADFREE = "kuukou-seiha.adfree";   // 「広告を消す」を購入済みの印（広告が一瞬出ないように、端末にも控えておく）
 function ksNative() { return (window.Capacitor && window.Capacitor.Plugins) || {}; }
 function ksIsApp() { try { return !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()); } catch (e) { return false; } }
 // アプリの中では、iOSが消すことのあるブラウザ領域ではなく、iPhone本体の保存領域（iCloudバックアップ対象）を正とする
@@ -557,6 +564,9 @@ function ksBoot(start) {
   try {
     P.get({ key: KS_KEY }).then(function (r) {
       try { if (r && r.value) localStorage.setItem(KS_KEY, r.value); } catch (e) {}
+      return P.get({ key: KS_ADFREE });
+    }).then(function (r) {
+      try { if (r && r.value) localStorage.setItem(KS_ADFREE, r.value); } catch (e) {}
       go();
     }, go);
   } catch (e) { go(); }
@@ -625,7 +635,7 @@ ksBoot(function () {
     document.documentElement.classList.toggle("has-ad", h > 0);
   }
   function initAds() {
-    if (!IS_APP) return;
+    if (!IS_APP || iap.owned) return;
     var A = ksNative().AdMob; if (!A) return;
     try {
       A.addListener("bannerAdSizeChanged", function (s) { setAdHeight(s && s.height ? s.height : 0); });
@@ -637,6 +647,79 @@ ksBoot(function () {
         .then(function () { return A.showBanner({ adId: AD.unit, adSize: "ADAPTIVE_BANNER", position: "BOTTOM_CENTER", margin: 0, isTesting: AD.testing }); })
         .catch(function () { setAdHeight(0); });
     }, 800);
+  }
+
+  // ---- 広告を消す（買い切りの課金。アプリ版のみ。購入の記録はAppleが持つので、入れ直しても「購入を復元」で戻る） ----
+  var iap = { owned: false, price: "", busy: false, ready: false, note: "" };
+  try { iap.owned = localStorage.getItem(KS_ADFREE) === "1"; } catch (e) {}
+  function saveAdFree(v) {
+    try { localStorage.setItem(KS_ADFREE, v ? "1" : "0"); } catch (e) {}
+    try { var P = ksNative().Preferences; if (P) P.set({ key: KS_ADFREE, value: v ? "1" : "0" }); } catch (e) {}
+  }
+  function removeAds() {
+    setAdHeight(0);
+    try { var A = ksNative().AdMob; if (A && A.removeBanner) Promise.resolve(A.removeBanner()).catch(function () {}); } catch (e) {}
+  }
+  function setOwned(v) {
+    iap.owned = !!v; saveAdFree(iap.owned);
+    if (iap.owned) removeAds();
+    renderIap();
+  }
+  function renderIap() {
+    var panel = el("adsPanel"); if (!panel) return;
+    if (!IS_APP) { panel.hidden = true; return; }
+    panel.hidden = false;
+    var I = ksNative().IAP, buy = el("buyAds"), rest = el("restoreAds"), lead = el("adsLead");
+    if (iap.owned) {
+      lead.innerHTML = '<span class="ph">広告を消す購入は、</span><span class="ph">済んでいます。</span><span class="ph">ありがとうございます。</span>';
+      buy.hidden = true; rest.hidden = true; return;
+    }
+    if (iap.leadHtml) lead.innerHTML = iap.leadHtml;
+    buy.hidden = false; rest.hidden = false;
+    buy.textContent = iap.price ? "広告を消す（" + iap.price + "）" : "広告を消す";
+    buy.disabled = rest.disabled = !I || iap.busy;
+    if (!I) el("adsMsg").textContent = "課金の部品が見つかりません。アプリを最新にしてください。";
+    else if (iap.note && !el("adsMsg").textContent) el("adsMsg").textContent = iap.note;
+  }
+  function iapMsg(t) { el("adsMsg").textContent = t; }
+  function startIap() {
+    var I = ksNative().IAP;
+    renderIap();
+    if (!IS_APP) return;
+    if (!I) { startAds(); return; }
+    try { I.addListener("changed", function (r) { setOwned(r && r.owned); }); } catch (e) {}
+    // 価格はAppleから取る（端末の国の通貨で出る）。取れなくても、広告を消す購入は押せる
+    I.product().then(function (r) { iap.price = (r && r.price) || ""; iap.ready = true; renderIap(); },
+      function () { iap.note = "価格を取得できませんでした。通信を確認して、あとでもう一度開いてください。"; renderIap(); });
+    // 購入済みかを確かめてから広告を出す。購入済みの人に広告が一瞬出ないようにする
+    var started = false;
+    function go() { if (started) return; started = true; startAds(); }
+    I.status().then(function (r) { setOwned(r && r.owned); go(); }, go);
+    setTimeout(go, 2000);
+  }
+  function startAds() { if (!iap.owned) initAds(); }
+  function bindIap() {
+    iap.leadHtml = el("adsLead").innerHTML;
+    el("buyAds").addEventListener("click", function () {
+      var I = ksNative().IAP; if (!I || iap.busy) return;
+      iap.busy = true; iapMsg("購入の手続き中です…"); renderIap();
+      I.purchase().then(function (r) {
+        if (r && r.owned) { setOwned(true); iapMsg("購入しました。広告を消しました。"); }
+        else if (r && r.result === "cancelled") iapMsg("購入をやめました。");
+        else if (r && r.result === "pending") iapMsg("購入の承認待ちです。承認されると、自動で広告が消えます。");
+        else iapMsg("購入を確認できませんでした。もう一度お試しください。");
+      }, function () { iapMsg("購入できませんでした。通信を確認して、もう一度お試しください。"); })
+        .then(function () { iap.busy = false; renderIap(); });
+    });
+    el("restoreAds").addEventListener("click", function () {
+      var I = ksNative().IAP; if (!I || iap.busy) return;
+      iap.busy = true; iapMsg("購入を確認しています…"); renderIap();
+      I.restore().then(function (r) {
+        if (r && r.owned) { setOwned(true); iapMsg("購入を復元しました。広告を消しました。"); }
+        else iapMsg("復元できる購入が見つかりませんでした。");
+      }, function () { iapMsg("復元できませんでした。通信を確認して、もう一度お試しください。"); })
+        .then(function () { iap.busy = false; renderIap(); });
+    });
   }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   function levelOf(id) {
@@ -1056,7 +1139,8 @@ ksBoot(function () {
 
   buildMap();
   renderAll();
-  initAds();
+  bindIap();
+  startIap();
 });
 </script>
 
