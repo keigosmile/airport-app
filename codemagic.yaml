@@ -27,9 +27,9 @@ workflows:
         XCODE_WORKSPACE: ios/App/App.xcworkspace
         XCODE_SCHEME: App
       node: 22
-      # 「latest」だと、Codemagic側で新しいXcodeに切り替わったときに、突然アプリが起動直後に落ちる版ができることがある（2026-12に発生）。
-      # 動作を確認できた27.2に固定する。変えるときは、必ずTestFlightで開けることを確かめてから。
-      xcode: 27.2
+      # 新しいXcode（27系）で作ったビルドは、iOS 27のiPhoneで起動直後に落ちることがあった（2026-12に発生。27.2に固定しても落ちた）。
+      # 公開中の版と同じ世代（iOS 26のSDK）のXcode 26.4で作る。変えるときは、必ずTestFlightで開けることを確かめてから。
+      xcode: 26.4
       cocoapods: default
     scripts:
       - name: 部品をインストール
